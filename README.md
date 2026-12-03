@@ -63,3 +63,21 @@ Si abrís el backend desde el navegador usando la IP de tu máquina, por ejemplo
 
 Si no querés tocar el archivo cada vez, podés crear variantes como `.env.local`,
 `.env.android` o usar exportación de variables antes de compilar.
+
+## Instalar en un teléfono Android (USB)
+
+```bash
+# 1. Web apuntando a la API de producción (el .env local usa /api, que en el teléfono no existe)
+VITE_API_URL=https://event-manager-api.azurewebsites.net/api pnpm build
+pnpm cap sync android
+
+# 2. Compilar e instalar. Gradle 8.2 necesita JDK 17 (el Java por defecto del sistema es más nuevo).
+cd android
+JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew installDebug
+```
+
+### http en desarrollo
+
+Las compilaciones **debug** permiten `http://` (backend local en la Wi-Fi); las **release**
+solo `https://`. Para que Capacitor además permita contenido mixto, sincronizá con
+`CAP_DEV=1 pnpm cap sync android`.

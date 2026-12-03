@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { IonContent, IonIcon, IonPage, IonSpinner } from '@ionic/react'
 import { keyOutline, lockClosedOutline, mailOutline, personOutline } from 'ionicons/icons'
-import { authService } from '../services/api'
+import { apiError, authService } from '../services/api'
 
 export default function ForgotPasswordPage() {
   const navigate = useNavigate()
@@ -25,7 +25,7 @@ export default function ForgotPasswordPage() {
       setToken(res.data.resetToken)
       setStep(2)
     } catch (err) {
-      setError(err.response?.data?.error || 'No se pudieron verificar las credenciales')
+      setError(apiError(err, 'No se pudieron verificar las credenciales'))
     } finally {
       setLoading(false)
     }
@@ -52,7 +52,7 @@ export default function ForgotPasswordPage() {
       setMessage('Contraseña actualizada exitosamente')
       setTimeout(() => navigate('/login', { replace: true }), 1500)
     } catch (err) {
-      setError(err.response?.data?.error || 'No se pudo restablecer la contraseña')
+      setError(apiError(err, 'No se pudo restablecer la contraseña'))
     } finally {
       setLoading(false)
     }
@@ -62,7 +62,7 @@ export default function ForgotPasswordPage() {
     <div className="login-field">
       <label className="login-field__label" htmlFor={id}>{label}</label>
       <div className="login-field__input-wrap">
-        <IonIcon icon={icon} className="login-field__icon" />
+        <IonIcon icon={icon} className="login-field__icon" aria-hidden="true" />
         <input id={id} className="login-field__input" required {...input} />
       </div>
     </div>
@@ -84,10 +84,10 @@ export default function ForgotPasswordPage() {
 
           {step === 1 ? (
             <form onSubmit={handleVerify} className="login-card">
-              {Field({ id: 'username', label: 'Usuario', icon: personOutline, value: username, onChange: (e) => setUsername(e.target.value), placeholder: 'Tu usuario', autoComplete: 'username' })}
-              {Field({ id: 'email', label: 'Email registrado', icon: mailOutline, type: 'email', value: email, onChange: (e) => setEmail(e.target.value), placeholder: 'tu@correo.com' })}
+              {Field({ id: 'username', label: 'Usuario', icon: personOutline, value: username, onChange: (e) => setUsername(e.target.value), placeholder: 'Tu usuario', autoComplete: 'username', autoCapitalize: 'none' })}
+              {Field({ id: 'email', label: 'Email registrado', icon: mailOutline, type: 'email', inputMode: 'email', autoCapitalize: 'none', autoComplete: 'email', value: email, onChange: (e) => setEmail(e.target.value), placeholder: 'tu@correo.com' })}
               {error && <div className="login-error" role="alert">{error}</div>}
-              <button type="submit" className="login-btn" disabled={loading}>
+              <button type="submit" className="btn btn--primary" disabled={loading}>
                 {loading ? <IonSpinner name="crescent" /> : 'Verificar'}
               </button>
             </form>
@@ -97,7 +97,7 @@ export default function ForgotPasswordPage() {
               {Field({ id: 'confirmPassword', label: 'Confirmar contraseña', icon: lockClosedOutline, type: 'password', value: confirmPassword, onChange: (e) => setConfirmPassword(e.target.value), autoComplete: 'new-password' })}
               {error && <div className="login-error" role="alert">{error}</div>}
               {message && <div className="success-banner" role="status">{message}</div>}
-              <button type="submit" className="login-btn" disabled={loading}>
+              <button type="submit" className="btn btn--primary" disabled={loading}>
                 {loading ? <IonSpinner name="crescent" /> : 'Guardar contraseña'}
               </button>
             </form>

@@ -12,6 +12,10 @@ import BlockedPage from './pages/BlockedPage'
 import TableTabsPage from './pages/TableTabsPage'
 import ScanPage from './pages/ScanPage'
 import TabPage from './pages/TabPage'
+import BottomNav from './components/BottomNav'
+import LockScreen from './components/LockScreen'
+import NativeBridge from './components/NativeBridge'
+import OfflineBanner from './components/OfflineBanner'
 
 const ProtectedRoute = ({ children }) => {
   const { user, license, loading } = useAuth()
@@ -51,10 +55,20 @@ const AppRoutes = () => {
   )
 }
 
+/** Capas fijas sobre las pantallas: pestañas y bloqueo por inactividad. */
+const Overlays = () => {
+  const { user, locked, license, loading } = useAuth()
+  if (loading || !user || license?.blocked) return null
+  return locked ? <LockScreen /> : <BottomNav />
+}
+
 export default function App() {
   return (
     <AuthProvider>
+      <NativeBridge />
+      <OfflineBanner />
       <AppRoutes />
+      <Overlays />
     </AuthProvider>
   )
 }

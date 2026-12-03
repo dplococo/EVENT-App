@@ -1,14 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
-import {
-  IonContent,
-  IonIcon,
-  IonPage,
-  IonSpinner
-} from '@ionic/react'
+import { IonContent, IonIcon, IonPage, IonSpinner } from '@ionic/react'
 import { eyeOutline, eyeOffOutline, lockClosedOutline, mailOutline, personOutline, ticketOutline } from 'ionicons/icons'
-import { useAuth } from '../context/AuthContext'
-import { consumeIdleLogoutNotice } from '../hooks/useIdleLogout'
+import { consumeAuthNotice, useAuth } from '../context/AuthContext'
+import { apiError } from '../services/api'
 
 export default function LoginPage() {
   const navigate = useNavigate()
@@ -16,7 +11,7 @@ export default function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
-  const [idleNotice] = useState(consumeIdleLogoutNotice)
+  const [notice] = useState(consumeAuthNotice)
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   // El correo de la empresa se pide solo si ese usuario existe en más de una cuenta.
@@ -32,11 +27,11 @@ export default function LoginPage() {
     setLoading(true)
     setError('')
     try {
-      await login(username, password, needsTenant ? tenantEmail : undefined)
+      await login(username.trim(), password, needsTenant ? tenantEmail.trim() : undefined)
       navigate('/home', { replace: true })
     } catch (err) {
       if (err.response?.data?.code === 'AMBIGUOUS_USER') setNeedsTenant(true)
-      setError(err.response?.data?.error || 'No se pudo iniciar sesión')
+      setError(apiError(err, 'No se pudo iniciar sesión'))
     } finally {
       setLoading(false)
     }
@@ -54,35 +49,41 @@ export default function LoginPage() {
             <p className="login-brand__tagline">Gestioná eventos y reservas</p>
           </div>
 
-          <form onSubmit={handleSubmit} className="login-card">
+          <form onSubmit={handleSubmit} className="login-card" noValidate>
             <div className="login-field">
-              <label className="login-field__label">Usuario</label>
+              <label className="login-field__label" htmlFor="login-username">Usuario</label>
               <div className="login-field__input-wrap">
-                <IonIcon icon={personOutline} className="login-field__icon" />
+                <IonIcon icon={personOutline} className="login-field__icon" aria-hidden="true" />
                 <input
+                  id="login-username"
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="Ingresá tu usuario"
                   className="login-field__input"
                   autoComplete="username"
-                  autoFocus
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="next"
                   required
                 />
               </div>
             </div>
 
             <div className="login-field">
-              <label className="login-field__label">Contraseña</label>
+              <label className="login-field__label" htmlFor="login-password">Contraseña</label>
               <div className="login-field__input-wrap">
-                <IonIcon icon={lockClosedOutline} className="login-field__icon" />
+                <IonIcon icon={lockClosedOutline} className="login-field__icon" aria-hidden="true" />
                 <input
+                  id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
                   className="login-field__input"
                   autoComplete="current-password"
+                  enterKeyHint="go"
                   required
                 />
                 <button
@@ -90,7 +91,7 @@ export default function LoginPage() {
                   className="login-field__eye"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                  tabIndex={-1}
+                  aria-pressed={showPassword}
                 >
                   <IonIcon icon={showPassword ? eyeOffOutline : eyeOutline} />
                 </button>
@@ -101,14 +102,16 @@ export default function LoginPage() {
               <div className="login-field">
                 <label className="login-field__label" htmlFor="tenantEmail">Correo de tu empresa</label>
                 <div className="login-field__input-wrap">
-                  <IonIcon icon={mailOutline} className="login-field__icon" />
+                  <IonIcon icon={mailOutline} className="login-field__icon" aria-hidden="true" />
                   <input
                     id="tenantEmail"
                     type="email"
+                    inputMode="email"
                     value={tenantEmail}
                     onChange={(e) => setTenantEmail(e.target.value)}
                     placeholder="empresa@correo.com"
                     className="login-field__input"
+                    autoCapitalize="none"
                     autoFocus
                     required
                   />
@@ -116,15 +119,15 @@ export default function LoginPage() {
               </div>
             )}
 
-            {idleNotice && !error && (
-              <div className="notice notice--info" role="status">{idleNotice}</div>
+            {notice && !error && (
+              <div className="notice notice--info" role="status">{notice}</div>
             )}
 
             {error && (
               <div className={needsTenant ? 'notice notice--info' : 'login-error'} role="alert">{error}</div>
             )}
 
-            <button type="submit" className="login-btn" disabled={loading}>
+            <button type="submit" className="btn btn--primary" disabled={loading || !username.trim() || !password}>
               {loading ? <IonSpinner name="crescent" /> : 'Entrar'}
             </button>
           </form>

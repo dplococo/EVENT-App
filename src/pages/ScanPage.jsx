@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
-import { IonContent, IonHeader, IonIcon, IonPage, IonSpinner, IonToolbar } from '@ionic/react'
+import { useParams } from 'react-router-dom'
+import { IonContent, IonIcon, IonPage, IonSpinner } from '@ionic/react'
 import {
-  alertCircleOutline, arrowBackOutline, checkmarkCircleOutline, closeCircleOutline,
-  qrCodeOutline, searchOutline, timeOutline,
+  alertCircleOutline, checkmarkCircleOutline, closeCircleOutline, flashlightOutline,
+  qrCodeOutline, searchOutline, timeOutline, volumeHighOutline, volumeMuteOutline,
 } from 'ionicons/icons'
 import jsQR from 'jsqr'
 import { apiError, eventService, ticketService } from '../services/api'
 import { usePolling } from '../hooks/usePolling'
+import PageHeader from '../components/PageHeader'
+import { formatTime } from '../utils/format'
+import { haptic, sound, unlockAudio } from '../native'
 
 // Lo que muestra la pantalla según la respuesta del check-in.
 const RESULTS = {
@@ -19,22 +22,42 @@ const RESULTS = {
   not_found: { tone: 'bad', icon: closeCircleOutline, title: 'Entrada no válida' },
 }
 
-const time = (value) => (value ? new Date(value).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : '')
+const time = formatTime
 
-const vibrate = (pattern) => { try { navigator.vibrate?.(pattern) } catch { /* sin vibración */ } }
+// Respuesta física y sonora: en una puerta con música no se mira la pantalla en cada lectura.
+const FEEDBACK = {
+  ok: () => { haptic.success(); return sound.ok },
+  warn: () => { haptic.warning(); return sound.warn },
+  bad: () => { haptic.error(); return sound.bad }
+}
+
+const SOUND_KEY = 'scanSound'
 
 /**
  * Lee QR con la cámara. Usa el lector nativo del navegador cuando existe
- * (Android) y si no decodifica cuadros con jsQR (iOS).
+ * (Android) y si no decodifica cuadros con jsQR (iOS). La cámara se apaga
+ * cuando no se usa (pestaña Buscar o app en segundo plano) para no gastar batería.
  */
-function useQrScanner(videoRef, onCode, paused) {
+function useQrScanner(videoRef, onCode, enabled, paused) {
   const [cameraError, setCameraError] = useState('')
+  const [torch, setTorch] = useState({ available: false, on: false })
+  const [visible, setVisible] = useState(document.visibilityState !== 'hidden')
+  const trackRef = useRef(null)
   const pausedRef = useRef(paused)
   const onCodeRef = useRef(onCode)
   pausedRef.current = paused
   onCodeRef.current = onCode
 
   useEffect(() => {
+    const onVis = () => setVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+
+  const active = enabled && visible
+
+  useEffect(() => {
+    if (!active) return undefined
     let stream
     let stopped = false
     let timer
@@ -76,6 +99,12 @@ function useQrScanner(videoRef, onCode, paused) {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
         if (stopped) { stream.getTracks().forEach((t) => t.stop()); return }
+        setCameraError('')
+        const track = stream.getVideoTracks()[0]
+        trackRef.current = track
+        // La linterna solo existe en algunos teléfonos (Android); si no, no se ofrece.
+        const caps = track?.getCapabilities?.() || {}
+        setTorch({ available: Boolean(caps.torch), on: false })
         const video = videoRef.current
         video.srcObject = stream
         await video.play().catch(() => {})
@@ -91,16 +120,30 @@ function useQrScanner(videoRef, onCode, paused) {
     return () => {
       stopped = true
       clearTimeout(timer)
+      trackRef.current = null
       stream?.getTracks().forEach((t) => t.stop())
+      setTorch({ available: false, on: false })
     }
-  }, [])
+  }, [active, videoRef])
 
-  return cameraError
+  const toggleTorch = useCallback(async () => {
+    const track = trackRef.current
+    if (!track) return
+    const next = !torch.on
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] })
+      setTorch((t) => ({ ...t, on: next }))
+      haptic.light()
+    } catch {
+      setTorch({ available: false, on: false })
+    }
+  }, [torch.on])
+
+  return { cameraError, torch, toggleTorch }
 }
 
 export default function ScanPage() {
   const { id } = useParams()
-  const navigate = useNavigate()
   const videoRef = useRef(null)
   const lastRef = useRef({ code: '', at: 0 })
   const [event, setEvent] = useState(null)
@@ -112,6 +155,9 @@ export default function ScanPage() {
   const [found, setFound] = useState(null)
   const [searchError, setSearchError] = useState('')
   const [busyCode, setBusyCode] = useState('')
+  const [soundOn, setSoundOn] = useState(() => localStorage.getItem(SOUND_KEY) !== '0')
+  const soundRef = useRef(soundOn)
+  soundRef.current = soundOn
 
   useEffect(() => {
     eventService.getById(id).then((res) => setEvent(res.data)).catch(() => {})
@@ -129,12 +175,15 @@ export default function ScanPage() {
     try {
       const res = await ticketService.checkIn(id, code)
       setResult(res.data)
-      vibrate(res.data.result === 'ok' ? 80 : [120, 80, 120])
+      const tone = (RESULTS[res.data.result] || { tone: 'bad' }).tone
+      const play = FEEDBACK[tone]()
+      if (soundRef.current) play()
       if (res.data.result === 'ok') loadSummary()
       return res.data
     } catch (err) {
       setResult({ result: 'error', message: apiError(err, 'No se pudo validar la entrada') })
-      vibrate([120, 80, 120])
+      const play = FEEDBACK.bad()
+      if (soundRef.current) play()
       return null
     } finally {
       setChecking(false)
@@ -149,7 +198,22 @@ export default function ScanPage() {
     checkIn(code)
   }, [checkIn])
 
-  const cameraError = useQrScanner(videoRef, onCode, tab !== 'scan' || checking || !!result)
+  const { cameraError, torch, toggleTorch } = useQrScanner(videoRef, onCode, tab === 'scan', checking || !!result)
+
+  // Botón atrás de Android con un resultado en pantalla: lo cierra y sigue escaneando.
+  useEffect(() => {
+    if (!result) return undefined
+    const onBack = (ev) => ev.detail.register(50, () => setResult(null))
+    document.addEventListener('ionBackButton', onBack)
+    return () => document.removeEventListener('ionBackButton', onBack)
+  }, [result])
+
+  const toggleSound = () => {
+    const next = !soundOn
+    setSoundOn(next)
+    localStorage.setItem(SOUND_KEY, next ? '1' : '0')
+    if (next) { unlockAudio(); sound.ok() }
+  }
 
   // Tras un ingreso válido se vuelve sola a escanear; un rechazo espera el toque.
   useEffect(() => {
@@ -206,16 +270,19 @@ export default function ScanPage() {
 
   return (
     <IonPage>
-      <IonHeader className="mobile-sticky-header" translucent={false}>
-        <IonToolbar className="mobile-sticky-header__toolbar">
-          <button className="icon-button" type="button" onClick={() => navigate(-1)} aria-label="Volver">
-            <IonIcon icon={arrowBackOutline} />
+      <PageHeader
+        title="Control de acceso"
+        back
+        fallback={`/events/${id}`}
+        end={(
+          <button type="button" className="icon-button icon-button--ghost" onClick={toggleSound}
+            aria-label={soundOn ? 'Silenciar sonidos' : 'Activar sonidos'} aria-pressed={soundOn}>
+            <IonIcon icon={soundOn ? volumeHighOutline : volumeMuteOutline} />
           </button>
-          <h1 className="mobile-sticky-header__title">Control de acceso</h1>
-        </IonToolbar>
-      </IonHeader>
-      <IonContent className="ion-padding app-shell app-shell--detail">
-        <div className="scan-page">
+        )}
+      />
+      <IonContent className="ion-padding app-shell">
+        <div className="scan-page" onPointerDown={unlockAudio}>
           <div className="scan-counter">
             <div>
               <span>{event?.name || 'Evento'}</span>
@@ -225,12 +292,11 @@ export default function ScanPage() {
             <IonIcon icon={qrCodeOutline} />
           </div>
 
-          <div className="mode-switch" role="tablist" aria-label="Modo">
+          <div className="segmented" role="tablist" aria-label="Modo">
             <button type="button" role="tab" aria-selected={tab === 'scan'} className={tab === 'scan' ? 'is-active' : ''} onClick={() => setTab('scan')}>Escanear QR</button>
             <button type="button" role="tab" aria-selected={tab === 'search'} className={tab === 'search' ? 'is-active' : ''} onClick={() => setTab('search')}>Buscar</button>
           </div>
 
-          {/* El video queda montado aunque se cambie a Buscar: la cámara sigue abierta y vuelve al instante. */}
           {tab === 'scan' && cameraError && (
             <div className="notice notice--warning"><div><strong>Cámara no disponible</strong><p>{cameraError}</p></div></div>
           )}
@@ -238,14 +304,20 @@ export default function ScanPage() {
             <video ref={videoRef} playsInline muted autoPlay />
             <div className="scan-camera__frame" aria-hidden="true" />
             <p className="scan-camera__hint">{checking ? 'Validando…' : 'Apuntá al QR de la entrada'}</p>
+            {torch.available && (
+              <button type="button" className={`scan-camera__torch ${torch.on ? 'is-on' : ''}`} onClick={toggleTorch}
+                aria-label={torch.on ? 'Apagar linterna' : 'Encender linterna'} aria-pressed={torch.on}>
+                <IonIcon icon={flashlightOutline} />
+              </button>
+            )}
           </div>
 
           {tab === 'search' && (
             <div className="scan-search">
-              <div className="search-bar__field">
-                <IonIcon icon={searchOutline} />
-                <input className="search-bar__input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Nombre, CI, teléfono, mesa o código" autoFocus />
-              </div>
+              <label className="search-bar__field">
+                <IonIcon icon={searchOutline} aria-hidden="true" />
+                <input type="search" className="search-bar__input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Nombre, CI, teléfono, mesa o código" aria-label="Buscar comprador" enterKeyHint="search" autoFocus />
+              </label>
               {searchError && <div className="error-banner">{searchError}</div>}
               {found && orders.length === 0 && reservations.length === 0 && (
                 <div className="empty-state"><strong>Sin resultados</strong><p>Probá con otro dato del comprador.</p></div>

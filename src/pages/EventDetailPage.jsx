@@ -1,13 +1,42 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
-import { IonCard, IonCardContent, IonContent, IonHeader, IonIcon, IonPage, IonSpinner, IonToolbar } from '@ionic/react'
-import { arrowBackOutline, calendarOutline, chevronForwardOutline, locationOutline, qrCodeOutline } from 'ionicons/icons'
-import { eventService, tableService, tabService, ticketService } from '../services/api'
-import SectionHeader from '../components/SectionHeader'
-import BottomNav from '../components/BottomNav'
+import { IonContent, IonIcon, IonPage, IonRefresher, IonRefresherContent } from '@ionic/react'
+import {
+  addOutline, calendarOutline, chevronForwardOutline, gridOutline, listOutline,
+  locationOutline, qrCodeOutline, removeOutline, syncOutline
+} from 'ionicons/icons'
+import { apiError, eventService, tableService, tabService, ticketService } from '../services/api'
+import PageHeader from '../components/PageHeader'
+import ErrorState from '../components/ErrorState'
 import { resolveAssetUrl } from '../utils/assetUrl'
 import { usePolling } from '../hooks/usePolling'
 import { eventWindowLabel, money } from '../utils/money'
+import { formatDayShort, formatTime, plural, timeAgo } from '../utils/format'
+import { haptic } from '../native'
+
+const VIRTUAL_WIDTH = 900
+const VIRTUAL_HEIGHT = 700
+const ZOOMS = [1, 1.6, 2.4]
+
+const RESERVATION_STATES = {
+  free: { label: 'Disponible' },
+  partial: { label: 'Parcial' },
+  full: { label: 'Completa' }
+}
+
+const freeSeats = (table) => Math.max(0, Number(table.availableSeats ?? (Number(table.capacity || 0) - Number(table.reservedSeats || 0))))
+
+const reservationState = (table) =>
+  table.computedStatus === 'full' ? 'full' : table.computedStatus === 'partial' ? 'partial' : 'free'
+
+const useNow = (ms = 10000) => {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms)
+    return () => clearInterval(t)
+  }, [ms])
+  return now
+}
 
 export default function EventDetailPage() {
   const { id } = useParams()
@@ -16,25 +45,42 @@ export default function EventDetailPage() {
   const [stats, setStats] = useState(null)
   const [tables, setTables] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [syncError, setSyncError] = useState(false)
+  const [updatedAt, setUpdatedAt] = useState(null)
   const [mapAspectRatio, setMapAspectRatio] = useState(null)
+  const [zoomIndex, setZoomIndex] = useState(0)
   const [openTabs, setOpenTabs] = useState([])
   const [live, setLive] = useState(null)
   const [tickets, setTickets] = useState(null)
-  // El modo va en la URL para que al volver de una cuenta siga en Consumos.
+  const now = useNow()
+  // Modo y vista van en la URL para que al volver de una mesa sigan igual.
   const [searchParams, setSearchParams] = useSearchParams()
   const mode = searchParams.get('modo') === 'consumos' ? 'consumos' : 'reservas'
-  const setMode = (next) => setSearchParams(next === 'consumos' ? { modo: 'consumos' } : {}, { replace: true })
-  const VIRTUAL_WIDTH = 900
-  const VIRTUAL_HEIGHT = 700
+  const view = searchParams.get('ver') === 'lista' ? 'list' : 'map'
+  const setParam = (key, value) => {
+    const next = new URLSearchParams(searchParams)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setSearchParams(next, { replace: true })
+    haptic.light()
+  }
 
-  useEffect(() => {
-    Promise.all([eventService.getById(id), eventService.getStats(id), tableService.getByEventId(id)])
-      .then(([eventRes, statsRes, tablesRes]) => {
-        setEvent(eventRes.data)
-        setStats(statsRes.data)
-        setTables(tablesRes.data || [])
-      })
-      .finally(() => setLoading(false))
+  const loadAll = useCallback(async () => {
+    try {
+      const [eventRes, statsRes, tablesRes] = await Promise.all([
+        eventService.getById(id), eventService.getStats(id), tableService.getByEventId(id)
+      ])
+      setEvent(eventRes.data)
+      setStats(statsRes.data)
+      setTables(tablesRes.data || [])
+      setUpdatedAt(Date.now())
+      setLoadError('')
+    } catch (err) {
+      setLoadError(apiError(err, 'No se pudo cargar el evento'))
+    } finally {
+      setLoading(false)
+    }
     // Con entradas generales o reservas de mesa, se ofrece el control de acceso.
     ticketService.getSummary(id)
       .then((res) => {
@@ -46,16 +92,21 @@ export default function EventDetailPage() {
       .catch(() => setTickets(null))
   }, [id])
 
+  useEffect(() => { loadAll() }, [loadAll])
+
   // Refresca la disponibilidad de mesas mientras el usuario navega el mapa,
   // para reflejar reservas hechas desde el desktop u otros dispositivos.
   usePolling(() => {
+    if (!event) return
     Promise.all([eventService.getStats(id), tableService.getByEventId(id)])
       .then(([statsRes, tablesRes]) => {
         setStats(statsRes.data)
         setTables(tablesRes.data || [])
+        setUpdatedAt(Date.now())
+        setSyncError(false)
       })
-      .catch(() => {})
-  }, 15000, [id])
+      .catch(() => setSyncError(true))
+  }, 15000, [id, Boolean(event)])
 
   // En modo Consumos se siguen las cuentas abiertas que cargan los demás mozos.
   usePolling(() => {
@@ -64,8 +115,10 @@ export default function EventDetailPage() {
       .then(([tabsRes, liveRes]) => {
         setOpenTabs(tabsRes.data || [])
         setLive(liveRes.data)
+        setUpdatedAt(Date.now())
+        setSyncError(false)
       })
-      .catch(() => {})
+      .catch(() => setSyncError(true))
   }, 10000, [id, mode])
 
   // Cuentas abiertas y lo consumido hasta ahora, por mesa.
@@ -81,15 +134,35 @@ export default function EventDetailPage() {
   }, [openTabs])
   const openAmount = openTabs.reduce((sum, tab) => sum + tab.runningSubtotal, 0)
 
+  const sortedTables = useMemo(
+    () => [...tables].sort((a, b) => String(a.label).localeCompare(String(b.label), 'es', { numeric: true })),
+    [tables]
+  )
+
   const handleTableTap = (table) => {
+    haptic.light()
     navigate(mode === 'consumos' ? `/events/${id}/tables/${table.id}/consumos` : `/events/${id}/reserve/${table.id}`)
   }
 
-  const projectTablePosition = (table) => {
-    if (!tables.length) {
-      return { left: '50%', top: '50%' }
+  const tableInfo = (table) => {
+    if (mode === 'consumos') {
+      const tab = tabsByTable.get(table.id)
+      return {
+        state: tab ? 'tab' : 'idle',
+        short: tab ? money(tab.amount) : 'Sin cuenta',
+        spoken: tab ? `cuenta abierta, ${money(tab.amount)}` : 'sin cuenta abierta'
+      }
     }
+    const state = reservationState(table)
+    const free = freeSeats(table)
+    return {
+      state,
+      short: state === 'full' ? 'Completa' : `${free} libre${free === 1 ? '' : 's'}`,
+      spoken: `${RESERVATION_STATES[state].label.toLowerCase()}, ${free} de ${table.capacity} lugares libres`
+    }
+  }
 
+  const projectTablePosition = (table) => {
     // posX/posY son la esquina superior izquierda (como en el diseñador): se ubica el centro.
     const rawX = Number(table.posX || 0) + Number(table.width || 0) / 2
     const rawY = Number(table.posY || 0) + Number(table.height || 0) / 2
@@ -99,207 +172,196 @@ export default function EventDetailPage() {
     }
   }
 
-  const getTableDotSize = (table) => {
-    const capacity = Number(table.capacity || 0)
-    if (capacity <= 2) return 6
-    if (capacity <= 4) return 7
-    if (capacity <= 6) return 8
-    if (capacity <= 8) return 9
-    return 10
-  }
+  const zoom = ZOOMS[zoomIndex]
+  const frameStyle = mapAspectRatio ? { aspectRatio: mapAspectRatio } : undefined
 
-  const handleMapImageLoad = (eventTarget) => {
-    const { naturalWidth, naturalHeight } = eventTarget
-    if (naturalWidth && naturalHeight) {
-      setMapAspectRatio(`${naturalWidth} / ${naturalHeight}`)
-    }
+  if (!loading && !event) {
+    return (
+      <IonPage>
+        <PageHeader title="Evento" back fallback="/events" />
+        <IonContent className="ion-padding app-shell">
+          <ErrorState message={loadError || 'El evento no existe o no tenés acceso.'} onRetry={loadAll} />
+        </IonContent>
+      </IonPage>
+    )
   }
 
   return (
     <IonPage>
-      <IonHeader className="mobile-sticky-header" translucent={false}>
-        <IonToolbar className="mobile-sticky-header__toolbar">
-          <button className="icon-button" type="button" onClick={() => navigate(-1)} aria-label="Volver">
-            <IonIcon icon={arrowBackOutline} />
-          </button>
-          <h1 className="mobile-sticky-header__title">{event?.name || 'Detalle'}</h1>
-        </IonToolbar>
-      </IonHeader>
-      <IonContent className="ion-padding app-shell app-shell--detail">
-        <div className="detail-page">
+      <PageHeader title={event?.name || 'Evento'} back fallback="/events" />
+      <IonContent className="ion-padding app-shell">
+        <IonRefresher slot="fixed" onIonRefresh={(e) => loadAll().then(() => e.detail.complete())}>
+          <IonRefresherContent pullingText="Deslizá para actualizar" refreshingText="Actualizando…" />
+        </IonRefresher>
 
-          <div className="detail-page__body">
-            {loading ? (
-              <div className="center-fill"><IonSpinner name="crescent" /></div>
-            ) : (
-              <>
-                <div className="event-hero event-hero--compact">
-                  <div className="event-hero__content">
-                    <h1>{event?.name}</h1>
-                    <div className="event-meta">
-                      <span><IonIcon icon={locationOutline} /> {event?.location}</span>
-                      <span><IonIcon icon={calendarOutline} /> {new Date(event?.date).toLocaleDateString('es-ES')}</span>
-                    </div>
-                  </div>
+        {loading ? (
+          <div className="stack" aria-busy="true">
+            <div className="skeleton skeleton--line" />
+            <div className="skeleton skeleton--stat" />
+            <div className="skeleton skeleton--map" />
+          </div>
+        ) : (
+          <div className="stack">
+            <div className="detail-meta">
+              <span><IonIcon icon={calendarOutline} aria-hidden="true" /> {formatDayShort(event.date)} · {formatTime(event.date)}</span>
+              {event.location ? <span><IonIcon icon={locationOutline} aria-hidden="true" /> {event.location}</span> : null}
+            </div>
+
+            {tickets && (
+              <button type="button" className="list-row list-row--accent" onClick={() => navigate(`/events/${id}/puerta`)}>
+                <IonIcon icon={qrCodeOutline} className="list-row__icon" aria-hidden="true" />
+                <div className="list-row__body">
+                  <strong>Control de acceso</strong>
+                  <span>Escanear QR · {tickets.used} de {tickets.sold} personas ingresaron</span>
                 </div>
+                <IonIcon icon={chevronForwardOutline} className="list-row__chevron" aria-hidden="true" />
+              </button>
+            )}
 
-                {tickets && (
-                  <button type="button" className="tab-row scan-entry" onClick={() => navigate(`/events/${id}/puerta`)}>
-                    <IonIcon icon={qrCodeOutline} className="scan-entry__icon" />
-                    <div className="tab-row__body">
-                      <strong>Control de acceso</strong>
-                      <span>Escanear QR · {tickets.used} de {tickets.sold} personas ingresaron</span>
-                    </div>
-                    <IonIcon icon={chevronForwardOutline} className="tab-row__chevron" />
-                  </button>
-                )}
+            <div className="segmented" role="tablist" aria-label="Modo">
+              <button type="button" role="tab" aria-selected={mode === 'reservas'} className={mode === 'reservas' ? 'is-active' : ''} onClick={() => setParam('modo', '')}>Reservas</button>
+              <button type="button" role="tab" aria-selected={mode === 'consumos'} className={mode === 'consumos' ? 'is-active' : ''} onClick={() => setParam('modo', 'consumos')}>Consumos</button>
+            </div>
 
-                <div className="mode-switch" role="tablist" aria-label="Modo">
-                  <button type="button" role="tab" aria-selected={mode === 'reservas'} className={mode === 'reservas' ? 'is-active' : ''} onClick={() => setMode('reservas')}>Reservas</button>
-                  <button type="button" role="tab" aria-selected={mode === 'consumos'} className={mode === 'consumos' ? 'is-active' : ''} onClick={() => setMode('consumos')}>Consumos</button>
+            {mode === 'consumos' && live && !live.isLive && (
+              <div className="notice notice--warning">
+                <div>
+                  <strong>{live.reason}</strong>
+                  <p>Los consumos se cargan solo durante el evento ({eventWindowLabel(live)}). Las cuentas abiertas se pueden cobrar igual.</p>
                 </div>
+              </div>
+            )}
 
-                {mode === 'consumos' && live && !live.isLive && (
-                  <div className="notice notice--warning">
-                    <div>
-                      <strong>{live.reason}</strong>
-                      <p>Los consumos se cargan solo durante el evento ({eventWindowLabel(live)}). Las cuentas abiertas se pueden cobrar igual.</p>
-                    </div>
-                  </div>
-                )}
+            {/* Franja compacta: el mapa queda a la vista sin desplazar */}
+            {mode === 'consumos' ? (
+              <div className="stat-strip">
+                <div><strong className="tone-primary">{openTabs.length}</strong><span>Cuentas abiertas</span></div>
+                <div><strong>{money(openAmount)}</strong><span>Por cobrar</span></div>
+              </div>
+            ) : stats ? (
+              <div className="stat-strip">
+                <div><strong>{stats.totalTables}</strong><span>Mesas</span></div>
+                <div><strong className="tone-success">{stats.availableSeats}</strong><span>Lugares libres</span></div>
+                <div><strong className="tone-warning">{stats.pendingReservations}</strong><span>Pendientes</span></div>
+                <div><strong className="tone-primary">{stats.confirmedReservations}</strong><span>Confirmadas</span></div>
+              </div>
+            ) : null}
 
-                {mode === 'consumos' && (
-                  <div className="metric-row">
-                    <div className="metric-card metric-card--primary">
-                      <p className="metric-label">Cuentas abiertas</p>
-                      <div className="metric-value">{openTabs.length}</div>
-                    </div>
-                    <div className="metric-card metric-card--neutral">
-                      <p className="metric-label">Por cobrar</p>
-                      <div className="metric-value">{money(openAmount)}</div>
-                    </div>
-                  </div>
-                )}
+            <div className="section-bar">
+              <div>
+                <h2>Mesas</h2>
+                <p className={`sync-status ${syncError ? 'is-stale' : ''}`}>
+                  <IonIcon icon={syncOutline} aria-hidden="true" />
+                  {syncError ? `Sin conexión · datos de ${timeAgo(updatedAt, now)}` : `Actualizado ${timeAgo(updatedAt, now)}`}
+                </p>
+              </div>
+              <div className="segmented segmented--icons" role="tablist" aria-label="Vista">
+                <button type="button" role="tab" aria-selected={view === 'map'} aria-label="Ver mapa" className={view === 'map' ? 'is-active' : ''} onClick={() => setParam('ver', '')}>
+                  <IonIcon icon={gridOutline} />
+                </button>
+                <button type="button" role="tab" aria-selected={view === 'list'} aria-label="Ver lista" className={view === 'list' ? 'is-active' : ''} onClick={() => setParam('ver', 'lista')}>
+                  <IonIcon icon={listOutline} />
+                </button>
+              </div>
+            </div>
 
-                {mode === 'reservas' && stats && (
-                  <>
-                    <div className="metric-row">
-                      <div className="metric-card metric-card--neutral">
-                        <p className="metric-label">Mesas totales</p>
-                        <div className="metric-value">{stats.totalTables}</div>
-                      </div>
-                      <div className="metric-card metric-card--success">
-                        <p className="metric-label">Disponibles</p>
-                        <div className="metric-value">{stats.availableSeats}</div>
-                      </div>
+            {tables.length === 0 ? (
+              <div className="empty-state">
+                <strong>No hay mesas cargadas</strong>
+                <p>Se diseñan desde el panel web, en el plano del evento.</p>
+              </div>
+            ) : view === 'map' ? (
+              <div className="map-card">
+                <div className="map-scroll">
+                  <div className="map-stage" style={{ width: `${zoom * 100}%` }}>
+                    <div className="map-stage__frame" style={frameStyle}>
+                      {event?.backgroundCanvasUrl ? (
+                        <img
+                          className="map-bg"
+                          src={resolveAssetUrl(event.backgroundCanvasUrl)}
+                          alt={`Plano de ${event.name}`}
+                          onLoad={(e) => {
+                            const { naturalWidth, naturalHeight } = e.currentTarget
+                            if (naturalWidth && naturalHeight) setMapAspectRatio(`${naturalWidth} / ${naturalHeight}`)
+                          }}
+                        />
+                      ) : (
+                        <div className="map-fallback">Plano sin imagen de fondo</div>
+                      )}
                     </div>
-                    <div className="metric-row">
-                      <div className="metric-card metric-card--warning">
-                        <p className="metric-label">Pendientes</p>
-                        <div className="metric-value">{stats.pendingReservations}</div>
-                      </div>
-                      <div className="metric-card metric-card--primary">
-                        <p className="metric-label">Confirmadas</p>
-                        <div className="metric-value">{stats.confirmedReservations}</div>
-                      </div>
-                    </div>
-                  </>
-                )}
 
-                <SectionHeader
-                  title="Mapa de mesas"
-                  subtitle={mode === 'consumos' ? 'Tocá una mesa para cargar consumos.' : 'Tocá una mesa para ver detalles o reservar.'}
-                />
-                <IonCard className="soft-card map-card">
-                  <IonCardContent>
-                    <div className="map-stage map-stage--poster map-stage--mobile-tidy">
-                      <div className="map-stage__frame" style={mapAspectRatio ? { aspectRatio: mapAspectRatio } : undefined}>
-                        {event?.backgroundCanvasUrl ? (
-                          <img
-                            className="map-bg"
-                            src={resolveAssetUrl(event.backgroundCanvasUrl)}
-                            alt={`Plano de ${event.name}`}
-                            onLoad={(e) => handleMapImageLoad(e.currentTarget)}
-                          />
-                        ) : (
-                          <div className="map-fallback">
-                            <div>
-                              <strong>Plano no cargado</strong>
-                              <p>Se mostrará el mapa real cuando el evento tenga imagen de fondo.</p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="map-overlay" style={mapAspectRatio ? { aspectRatio: mapAspectRatio } : undefined}>
-                        {tables.map((table) => {
-                          const tabInfo = tabsByTable.get(table.id)
-                          const state = mode === 'consumos'
-                            ? (tabInfo ? 'tab' : 'idle')
-                            : table.computedStatus === 'full' ? 'full' : table.computedStatus === 'partial' ? 'partial' : 'free'
-                          const dotSize = getTableDotSize(table)
-                          return (
-                            <button
-                              key={table.id}
-                              type="button"
-                              className={`map-dot state-${state}`}
-                              style={{
-                                ...projectTablePosition(table),
-                                width: `${dotSize}px`,
-                                height: `${dotSize}px`
-                              }}
-                              onClick={() => handleTableTap(table)}
-                              aria-label={`Mesa ${table.label}`}
-                              title={`Mesa ${table.label} · ${table.reservedSeats}/${table.capacity}`}
-                            >
-                              <span className={`dot-label ${dotSize <= 7 ? 'dot-label--small' : ''}`}>{`${table.reservedSeats}/${table.capacity}`}</span>
-                            </button>
-                          )
-                        })}
-                      </div>
-
-                      {tables.length === 0 && <div className="empty-map">No hay mesas cargadas para este evento.</div>}
-                    </div>
-                  </IonCardContent>
-                </IonCard>
-
-                {mode === 'consumos' ? (
-                  <>
-                    <div className="bottom-legend">
-                      <span><i className="legend-dot tab" />Con cuenta abierta</span>
-                      <span><i className="legend-dot idle" />Sin consumos</span>
-                    </div>
-                    <SectionHeader title="Mesas" />
-                    <div className="tab-table-grid">
+                    <div className="map-overlay" style={frameStyle}>
                       {tables.map((table) => {
-                        const tabInfo = tabsByTable.get(table.id)
+                        const info = tableInfo(table)
                         return (
                           <button
                             key={table.id}
                             type="button"
-                            className={`tab-table ${tabInfo ? 'tab-table--open' : ''}`}
+                            className={`map-dot state-${info.state}`}
+                            style={projectTablePosition(table)}
                             onClick={() => handleTableTap(table)}
+                            aria-label={`Mesa ${table.label}, ${info.spoken}`}
                           >
-                            <strong>{table.label}</strong>
-                            <span>{tabInfo ? money(tabInfo.amount) : 'Sin cuenta'}</span>
+                            <span className="map-dot__mark" aria-hidden="true" />
+                            <span className="map-dot__label" aria-hidden="true">{table.label}</span>
                           </button>
                         )
                       })}
                     </div>
-                  </>
-                ) : (
-                  <div className="bottom-legend">
-                    <span><i className="legend-dot free" />Disponible</span>
-                    <span><i className="legend-dot partial" />Parcial</span>
-                    <span><i className="legend-dot full" />Lleno</span>
                   </div>
-                )}
-              </>
+                </div>
+                <div className="map-zoom" role="group" aria-label="Zoom del plano">
+                  <button type="button" onClick={() => setZoomIndex((z) => Math.max(0, z - 1))} disabled={zoomIndex === 0} aria-label="Alejar">
+                    <IonIcon icon={removeOutline} />
+                  </button>
+                  <button type="button" onClick={() => setZoomIndex((z) => Math.min(ZOOMS.length - 1, z + 1))} disabled={zoomIndex === ZOOMS.length - 1} aria-label="Acercar">
+                    <IonIcon icon={addOutline} />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="table-grid">
+                {sortedTables.map((table) => {
+                  const info = tableInfo(table)
+                  return (
+                    <button
+                      key={table.id}
+                      type="button"
+                      className={`table-tile state-${info.state}`}
+                      onClick={() => handleTableTap(table)}
+                      aria-label={`Mesa ${table.label}, ${info.spoken}`}
+                    >
+                      <span className="table-tile__mark" aria-hidden="true" />
+                      <strong>{table.label}</strong>
+                      <span>{info.short}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="legend" aria-hidden="true">
+              {mode === 'consumos' ? (
+                <>
+                  <span><i className="legend-mark state-tab" />Con cuenta abierta</span>
+                  <span><i className="legend-mark state-idle" />Sin cuenta</span>
+                </>
+              ) : (
+                <>
+                  <span><i className="legend-mark state-free" />Disponible</span>
+                  <span><i className="legend-mark state-partial" />Parcial</span>
+                  <span><i className="legend-mark state-full" />Completa</span>
+                </>
+              )}
+            </div>
+            {mode === 'reservas' && (
+              <p className="hint">Tocá una mesa para reservar. {plural(tables.length, 'mesa')} en el plano.</p>
+            )}
+            {mode === 'consumos' && (
+              <p className="hint">Tocá una mesa para abrir o seguir su cuenta.</p>
             )}
           </div>
-
-          <BottomNav active="Eventos" onNavigate={navigate} />
-        </div>
+        )}
       </IonContent>
     </IonPage>
   )

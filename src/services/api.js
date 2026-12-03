@@ -22,10 +22,9 @@ api.interceptors.response.use(
   (error) => {
     const status = error.response?.status;
     const url = error.config?.url || "";
+    // Sesión vencida: el AuthProvider la cierra y el router lleva al login, sin recargar la app.
     if (status === 401 && !NO_REDIRECT_401.some((path) => url.startsWith(path))) {
-      localStorage.removeItem("token");
-      localStorage.removeItem("user");
-      window.location.href = "/login";
+      window.dispatchEvent(new CustomEvent("auth:expired"));
     }
     // Licencia de la empresa bloqueada: la app muestra el aviso en cualquier pantalla.
     if (status === 402) {
@@ -35,9 +34,19 @@ api.interceptors.response.use(
   },
 );
 
-export const apiError = (error, fallback = "Ocurrió un error inesperado") =>
-  error?.response?.data?.error ||
-  (error?.code === "ECONNABORTED" ? "El servidor tardó demasiado en responder" : fallback);
+export const apiError = (error, fallback = "Ocurrió un error inesperado") => {
+  if (error?.response?.data?.error) return error.response.data.error;
+  if (error?.code === "ECONNABORTED") return "El servidor tardó demasiado en responder. Revisá la señal y probá de nuevo.";
+  if (error && !error.response) {
+    return navigator.onLine === false
+      ? "Sin conexión. Revisá el Wi-Fi o los datos móviles."
+      : "No se pudo conectar con el servidor. Probá de nuevo en unos segundos.";
+  }
+  return fallback;
+};
+
+/** true si el error es de red (sin respuesta del servidor). */
+export const isNetworkError = (error) => Boolean(error) && !error.response;
 
 export const authService = {
   login: (username, password, tenantEmail) =>

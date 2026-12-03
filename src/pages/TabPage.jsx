@@ -1,36 +1,23 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
-import { IonContent, IonHeader, IonIcon, IonPage, IonSpinner, IonToolbar, useIonAlert } from '@ionic/react'
-import { addOutline, arrowBackOutline, closeOutline, removeOutline, searchOutline } from 'ionicons/icons'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useParams } from 'react-router-dom'
+import {
+  IonContent, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding, IonPage, IonSpinner,
+  useIonAlert, useIonToast
+} from '@ionic/react'
+import { addOutline, checkmarkCircleOutline, searchOutline, trashOutline } from 'ionicons/icons'
 import { apiError, productService, tabService } from '../services/api'
+import PageHeader from '../components/PageHeader'
+import ErrorState from '../components/ErrorState'
 import SectionHeader from '../components/SectionHeader'
+import Sheet from '../components/Sheet'
+import Stepper from '../components/Stepper'
 import { usePolling } from '../hooks/usePolling'
 import { eventWindowLabel, money, PAYMENT_METHODS, paymentLabel } from '../utils/money'
-
-const Sheet = ({ title, onClose, children }) => (
-  <div className="sheet-backdrop" onClick={onClose}>
-    <div className="sheet" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
-      <div className="sheet__header">
-        <h2>{title}</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Cerrar">
-          <IonIcon icon={closeOutline} />
-        </button>
-      </div>
-      {children}
-    </div>
-  </div>
-)
-
-const Stepper = ({ value, onChange, max }) => (
-  <div className="stepper">
-    <button type="button" onClick={() => onChange(Math.max(1, value - 1))} aria-label="Menos"><IonIcon icon={removeOutline} /></button>
-    <strong>{value}</strong>
-    <button type="button" onClick={() => onChange(Math.min(max ?? 999, value + 1))} aria-label="Más"><IonIcon icon={addOutline} /></button>
-  </div>
-)
+import { formatTime, parseAmount, sanitizeAmountInput } from '../utils/format'
+import { haptic } from '../native'
 
 /** Carga de productos: buscador, filtro por categoría y cantidad. */
-function AddItemSheet({ onClose, onAdd }) {
+function AddItemContent({ onDone, onAdd }) {
   const [products, setProducts] = useState([])
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState('')
@@ -40,27 +27,27 @@ function AddItemSheet({ onClose, onAdd }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => {
+  const loadProducts = useCallback(() =>
     productService.getActive()
-      .then((res) => setProducts(res.data || []))
+      .then((res) => { setProducts(res.data || []); setError('') })
       .catch((err) => setError(apiError(err, 'No se pudo cargar la carta')))
-      .finally(() => setLoading(false))
-  }, [])
+      .finally(() => setLoading(false)), [])
+
+  useEffect(() => { loadProducts() }, [loadProducts])
 
   const categories = useMemo(() => [...new Set(products.map((p) => p.category).filter(Boolean))], [products])
-  const visible = products.filter((p) =>
-    (!category || p.category === category) &&
-    (!query || p.name.toLowerCase().includes(query.trim().toLowerCase()))
-  )
+  const q = query.trim().toLowerCase()
+  const visible = products.filter((p) => (!category || p.category === category) && (!q || p.name.toLowerCase().includes(q)))
   const outOfStock = (p) => p.trackStock && p.stock <= 0
 
   const submit = async () => {
     setSaving(true)
     setError('')
     try {
-      await onAdd(selected.id, quantity)
-      onClose()
+      await onAdd(selected, quantity)
+      onDone()
     } catch (err) {
+      haptic.error()
       setError(apiError(err, 'No se pudo cargar el consumo'))
     } finally {
       setSaving(false)
@@ -69,75 +56,95 @@ function AddItemSheet({ onClose, onAdd }) {
 
   if (selected) {
     return (
-      <Sheet title={selected.name} onClose={onClose}>
-        <div className="sheet__body">
-          <p className="sheet__hint">
-            {money(selected.price)} c/u{selected.trackStock ? ` · quedan ${selected.stock}` : ''}
-          </p>
-          <Stepper value={quantity} onChange={setQuantity} max={selected.trackStock ? selected.stock : undefined} />
-          {error ? <div className="error-banner">{error}</div> : null}
-          <button type="button" className="login-btn" onClick={submit} disabled={saving}>
-            {saving ? <IonSpinner name="crescent" /> : `Agregar ${quantity} · ${money(selected.price * quantity)}`}
-          </button>
-          <button type="button" className="link-button" onClick={() => { setSelected(null); setQuantity(1); setError('') }}>
-            Elegir otro producto
-          </button>
+      <div className="sheet__body">
+        <div className="sheet__product">
+          <strong>{selected.name}</strong>
+          <span>{money(selected.price)} c/u{selected.trackStock ? ` · quedan ${selected.stock}` : ''}</span>
         </div>
-      </Sheet>
+        <Stepper value={quantity} onChange={setQuantity} max={selected.trackStock ? selected.stock : 99} />
+        {error ? <div className="error-banner" role="alert">{error}</div> : null}
+        <button type="button" className="btn btn--primary" onClick={submit} disabled={saving}>
+          {saving ? <IonSpinner name="crescent" /> : `Agregar ${quantity} · ${money(selected.price * quantity)}`}
+        </button>
+        <button type="button" className="link-button link-button--center" onClick={() => { setSelected(null); setQuantity(1); setError('') }}>
+          Elegir otro producto
+        </button>
+      </div>
     )
   }
 
   return (
-    <Sheet title="Agregar consumo" onClose={onClose}>
-      <div className="sheet__body">
-        <div className="search-bar__field">
-          <IonIcon icon={searchOutline} />
-          <input
-            className="search-bar__input"
-            placeholder="Buscar producto"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            autoFocus
-          />
+    <div className="sheet__body">
+      <label className="search-bar__field">
+        <IonIcon icon={searchOutline} aria-hidden="true" />
+        <input
+          type="search"
+          className="search-bar__input"
+          placeholder="Buscar producto"
+          aria-label="Buscar producto"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          enterKeyHint="search"
+        />
+      </label>
+      {categories.length > 0 && (
+        <div className="chip-row" role="group" aria-label="Categoría">
+          <button type="button" aria-pressed={!category} className={`chip ${!category ? 'chip--active' : ''}`} onClick={() => setCategory('')}>Todo</button>
+          {categories.map((c) => (
+            <button key={c} type="button" aria-pressed={category === c} className={`chip ${category === c ? 'chip--active' : ''}`} onClick={() => setCategory(c)}>{c}</button>
+          ))}
         </div>
-        {categories.length > 0 && (
-          <div className="category-chips">
-            <button type="button" className={`category-chip ${!category ? 'category-chip--active' : ''}`} onClick={() => setCategory('')}>Todo</button>
-            {categories.map((c) => (
-              <button key={c} type="button" className={`category-chip ${category === c ? 'category-chip--active' : ''}`} onClick={() => setCategory(c)}>{c}</button>
-            ))}
-          </div>
-        )}
-        {error ? <div className="error-banner">{error}</div> : null}
-        {loading ? (
-          <div className="sheet__loading"><IonSpinner name="crescent" /></div>
-        ) : visible.length === 0 ? (
-          <div className="empty-state">
-            <strong>{products.length === 0 ? 'La carta está vacía' : 'Sin resultados'}</strong>
-            <p>{products.length === 0 ? 'Cargá productos desde el panel web, en Productos e inventario.' : 'Probá con otro nombre.'}</p>
-          </div>
-        ) : (
-          <div className="product-list">
-            {visible.map((p) => (
-              <button key={p.id} type="button" className="product-row" disabled={outOfStock(p)} onClick={() => setSelected(p)}>
-                <div>
-                  <strong>{p.name}</strong>
-                  <span className={p.lowStock ? 'is-low' : ''}>
-                    {p.trackStock ? (outOfStock(p) ? 'Sin stock' : `Stock ${p.stock}`) : p.category || ''}
-                  </span>
-                </div>
-                <strong>{money(p.price)}</strong>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </Sheet>
+      )}
+      {loading ? (
+        <div className="sheet__loading"><IonSpinner name="crescent" /></div>
+      ) : error && products.length === 0 ? (
+        <ErrorState message={error} onRetry={loadProducts} />
+      ) : visible.length === 0 ? (
+        <div className="empty-state">
+          <strong>{products.length === 0 ? 'La carta está vacía' : 'Sin resultados'}</strong>
+          <p>{products.length === 0 ? 'Cargá productos desde el panel web, en Productos e inventario.' : 'Probá con otro nombre.'}</p>
+        </div>
+      ) : (
+        <div className="product-list">
+          {visible.map((p) => (
+            <button key={p.id} type="button" className="product-row" disabled={outOfStock(p)} onClick={() => { haptic.light(); setSelected(p) }}>
+              <div>
+                <strong>{p.name}</strong>
+                <span className={p.lowStock ? 'is-low' : ''}>
+                  {p.trackStock ? (outOfStock(p) ? 'Sin stock' : `Stock ${p.stock}`) : p.category || ''}
+                </span>
+              </div>
+              <strong>{money(p.price)}</strong>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
+const AmountField = ({ id, label, value, onChange, error }) => (
+  <div className={`field ${error ? 'has-error' : ''}`}>
+    <label className="field__label" htmlFor={id}>{label}</label>
+    <div className="field__wrap">
+      <span className="field__prefix" aria-hidden="true">Bs</span>
+      <input
+        id={id}
+        type="text"
+        inputMode="decimal"
+        className="field__input"
+        value={value}
+        onChange={(e) => onChange(sanitizeAmountInput(e.target.value))}
+        placeholder="0"
+        aria-invalid={Boolean(error)}
+      />
+    </div>
+    {error ? <p className="field__error">{error}</p> : null}
+  </div>
+)
+
 /** Cierre: forma de pago, descuento y propina. Solo se registra, no se cobra acá. */
-function CloseSheet({ tab, onClose, onConfirm }) {
+function CloseContent({ tab, onDone, onConfirm }) {
   const [paymentMethod, setPaymentMethod] = useState('Cash')
   const [discount, setDiscount] = useState('')
   const [tip, setTip] = useState('')
@@ -145,15 +152,25 @@ function CloseSheet({ tab, onClose, onConfirm }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  const total = tab.runningSubtotal - Number(discount || 0) + Number(tip || 0)
+  const subtotal = Number(tab.runningSubtotal || 0)
+  const discountValue = parseAmount(discount)
+  const tipValue = parseAmount(tip)
+  const discountError = Number.isNaN(discountValue)
+    ? 'Importe inválido'
+    : discountValue > subtotal ? `No puede superar el consumo (${money(subtotal)})` : ''
+  const tipError = Number.isNaN(tipValue) ? 'Importe inválido' : ''
+  const valid = !discountError && !tipError
+  const total = valid ? Math.round((subtotal - discountValue + tipValue) * 100) / 100 : subtotal
 
   const submit = async () => {
+    if (!valid) { haptic.error(); return }
     setSaving(true)
     setError('')
     try {
-      await onConfirm({ paymentMethod, discount: Number(discount || 0), tip: Number(tip || 0), notes })
-      onClose()
+      await onConfirm({ paymentMethod, discount: discountValue, tip: tipValue, notes: notes.trim() })
+      onDone()
     } catch (err) {
+      haptic.error()
       setError(apiError(err, 'No se pudo cerrar la cuenta'))
     } finally {
       setSaving(false)
@@ -161,71 +178,65 @@ function CloseSheet({ tab, onClose, onConfirm }) {
   }
 
   return (
-    <Sheet title="Cobrar y cerrar" onClose={onClose}>
-      <div className="sheet__body">
-        <div>
-          <label className="field__label">Forma de pago</label>
-          <div className="category-chips">
-            {PAYMENT_METHODS.map((m) => (
-              <button
-                key={m.value}
-                type="button"
-                className={`category-chip ${paymentMethod === m.value ? 'category-chip--active' : ''}`}
-                onClick={() => setPaymentMethod(m.value)}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
+    <div className="sheet__body">
+      <div className="field">
+        <span className="field__label">Forma de pago</span>
+        <div className="choice-grid" role="radiogroup" aria-label="Forma de pago">
+          {PAYMENT_METHODS.map((m) => (
+            <button
+              key={m.value}
+              type="button"
+              role="radio"
+              aria-checked={paymentMethod === m.value}
+              className={`choice ${paymentMethod === m.value ? 'choice--active' : ''}`}
+              onClick={() => { haptic.light(); setPaymentMethod(m.value) }}
+            >
+              {m.label}
+            </button>
+          ))}
         </div>
-        <div className="two-col">
-          <div className="field">
-            <label className="field__label">Descuento</label>
-            <div className="field__wrap">
-              <input type="number" inputMode="decimal" min="0" className="field__input" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" />
-            </div>
-          </div>
-          <div className="field">
-            <label className="field__label">Propina</label>
-            <div className="field__wrap">
-              <input type="number" inputMode="decimal" min="0" className="field__input" value={tip} onChange={(e) => setTip(e.target.value)} placeholder="0" />
-            </div>
-          </div>
-        </div>
-        <div className="field">
-          <label className="field__label">Notas</label>
-          <textarea className="field__textarea" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Opcional" />
-        </div>
-        <div className="tab-totals">
-          <div><span>Consumo</span><span>{money(tab.runningSubtotal)}</span></div>
-          {Number(discount) > 0 && <div><span>Descuento</span><span>-{money(discount)}</span></div>}
-          {Number(tip) > 0 && <div><span>Propina</span><span>{money(tip)}</span></div>}
-          <div className="tab-totals__grand"><span>Total</span><span>{money(total)}</span></div>
-        </div>
-        {error ? <div className="error-banner">{error}</div> : null}
-        <button type="button" className="login-btn" onClick={submit} disabled={saving}>
-          {saving ? <IonSpinner name="crescent" /> : `Registrar cobro · ${money(total)}`}
-        </button>
       </div>
-    </Sheet>
+      <div className="two-col">
+        <AmountField id="close-discount" label="Descuento" value={discount} onChange={setDiscount} error={discountError} />
+        <AmountField id="close-tip" label="Propina" value={tip} onChange={setTip} error={tipError} />
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="close-notes">Notas <span className="field__optional">opcional</span></label>
+        <textarea id="close-notes" className="field__textarea" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </div>
+      <div className="totals">
+        <div><span>Consumo</span><span>{money(subtotal)}</span></div>
+        {valid && discountValue > 0 && <div><span>Descuento</span><span>−{money(discountValue)}</span></div>}
+        {valid && tipValue > 0 && <div><span>Propina</span><span>{money(tipValue)}</span></div>}
+        <div className="totals__grand"><span>Total</span><span>{money(total)}</span></div>
+      </div>
+      {error ? <div className="error-banner" role="alert">{error}</div> : null}
+      <button type="button" className="btn btn--primary" onClick={submit} disabled={saving || !valid}>
+        {saving ? <IonSpinner name="crescent" /> : `Registrar cobro · ${money(total)}`}
+      </button>
+    </div>
   )
 }
 
 export default function TabPage() {
   const { id, tabId } = useParams()
-  const navigate = useNavigate()
   const [presentAlert] = useIonAlert()
+  const [presentToast] = useIonToast()
   const [tab, setTab] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [sheet, setSheet] = useState(null) // 'add' | 'close'
   const [live, setLive] = useState(null)
 
+  const toast = (message, color = 'success') =>
+    presentToast({ message, duration: 2200, position: 'top', color, icon: checkmarkCircleOutline })
+
   const load = () =>
     Promise.all([tabService.getById(id, tabId), tabService.getLive(id)])
       .then(([res, liveRes]) => {
         setTab(res.data)
         setLive(liveRes.data)
+        setError('')
       })
       .catch((err) => setError(apiError(err, 'No se pudo cargar la cuenta')))
       .finally(() => setLoading(false))
@@ -237,29 +248,36 @@ export default function TabPage() {
   const activeItems = tab?.items.filter((i) => !i.voided) || []
   const voidedItems = tab?.items.filter((i) => i.voided) || []
 
-  const addItem = async (productId, quantity) => {
-    const res = await tabService.addItem(id, tabId, productId, quantity)
+  const addItem = async (product, quantity) => {
+    const res = await tabService.addItem(id, tabId, product.id, quantity)
     setTab(res.data)
+    haptic.success()
+    toast(`${quantity} × ${product.name} agregado`)
   }
 
   const closeTab = async (data) => {
     const res = await tabService.close(id, tabId, data)
     setTab(res.data)
+    haptic.success()
+    toast(`Cobro registrado · ${money(res.data.total)}`)
   }
 
-  const askVoid = (item) => {
+  const askVoid = (item, slidingEl) => {
+    slidingEl?.close()
+    haptic.warning()
     presentAlert({
       header: 'Anular consumo',
-      message: `${item.quantity} × ${item.productName}. El stock vuelve al inventario.`,
+      message: `${item.quantity} × ${item.productName} (${money(item.amount)}). El stock vuelve al inventario.`,
       inputs: [{ name: 'reason', type: 'text', placeholder: 'Motivo (opcional)' }],
       buttons: [
         { text: 'Cancelar', role: 'cancel' },
         {
           text: 'Anular',
           role: 'destructive',
+          cssClass: 'alert-button-danger',
           handler: ({ reason }) => {
             tabService.voidItem(id, tabId, item.id, reason)
-              .then((res) => setTab(res.data))
+              .then((res) => { setTab(res.data); toast(`${item.productName} anulado`, 'medium') })
               .catch((err) => setError(apiError(err, 'No se pudo anular')))
           }
         }
@@ -268,113 +286,125 @@ export default function TabPage() {
   }
 
   const title = tab ? `Mesa ${tab.tableLabel}${tab.customerName ? ` · ${tab.customerName}` : ''}` : 'Cuenta'
+  const canAdd = isOpen && live?.isLive
 
   return (
     <IonPage>
-      <IonHeader className="mobile-sticky-header" translucent={false}>
-        <IonToolbar className="mobile-sticky-header__toolbar">
-          <button className="icon-button" type="button" onClick={() => navigate(-1)} aria-label="Volver">
-            <IonIcon icon={arrowBackOutline} />
-          </button>
-          <h1 className="mobile-sticky-header__title">{title}</h1>
-        </IonToolbar>
-      </IonHeader>
-      <IonContent className="ion-padding app-shell app-shell--detail">
-        <div className="detail-page">
-          <div className="detail-page__body">
-            {loading ? (
-              <div className="center-fill"><IonSpinner name="crescent" /></div>
-            ) : !tab ? (
-              <div className="error-banner">{error || 'Cuenta no encontrada'}</div>
-            ) : (
-              <>
-                <div className="metric-row">
-                  <div className="metric-card metric-card--primary">
-                    <p className="metric-label">{isOpen ? 'Consumido' : 'Cobrado'}</p>
-                    <div className="metric-value">{money(isOpen ? tab.runningSubtotal : tab.total)}</div>
-                  </div>
-                  <div className={`metric-card ${isOpen ? 'metric-card--warning' : 'metric-card--success'}`}>
-                    <p className="metric-label">Estado</p>
-                    <div className="metric-value">{isOpen ? 'Abierta' : 'Cerrada'}</div>
-                  </div>
+      <PageHeader title={title} back fallback={`/events/${id}?modo=consumos`} />
+      <IonContent className={`ion-padding app-shell ${isOpen ? 'app-shell--actions' : ''}`}>
+        {loading ? (
+          <div className="stack" aria-busy="true">
+            <div className="skeleton skeleton--stat" />
+            <div className="skeleton skeleton--card" />
+          </div>
+        ) : !tab ? (
+          <ErrorState message={error || 'Cuenta no encontrada'} onRetry={load} />
+        ) : (
+          <div className="stack">
+            <div className="tab-summary">
+              <div>
+                <span>{isOpen ? 'Consumido' : 'Cobrado'}</span>
+                <strong>{money(isOpen ? tab.runningSubtotal : tab.total)}</strong>
+              </div>
+              <span className={`badge badge--${isOpen ? 'warning' : 'success'}`}>{isOpen ? 'Abierta' : 'Cerrada'}</span>
+            </div>
+
+            {error ? <div className="error-banner" role="alert">{error}</div> : null}
+            {isOpen && live && !live.isLive && (
+              <div className="notice notice--warning">
+                <div>
+                  <strong>{live.reason}</strong>
+                  <p>Fuera del horario del evento ({eventWindowLabel(live)}) no se cargan consumos: solo se puede anular y cobrar.</p>
                 </div>
+              </div>
+            )}
 
-                {error ? <div className="error-banner">{error}</div> : null}
-                {isOpen && live && !live.isLive && (
-                  <div className="notice notice--warning">
-                    <div>
-                      <strong>{live.reason}</strong>
-                      <p>Fuera del horario del evento ({eventWindowLabel(live)}) no se cargan consumos: solo se puede anular y cobrar.</p>
-                    </div>
-                  </div>
-                )}
-
-                <SectionHeader title="Consumos" subtitle={isOpen ? 'Tocá un consumo para anularlo.' : undefined} />
-                {activeItems.length === 0 ? (
-                  <div className="empty-state">
-                    <strong>Sin consumos todavía</strong>
-                    <p>{isOpen ? 'Agregá lo que pidió la mesa.' : 'La cuenta se cerró sin consumos.'}</p>
-                  </div>
-                ) : (
-                  <div className="tab-items">
-                    {activeItems.map((item) => (
-                      <button key={item.id} type="button" className="tab-item" disabled={!isOpen} onClick={() => askVoid(item)}>
-                        <span className="tab-item__qty">{item.quantity}×</span>
-                        <div className="tab-item__body">
-                          <strong>{item.productName}</strong>
-                          <span>{item.createdBy || '—'} · {new Date(item.createdAt).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</span>
-                        </div>
-                        <strong>{money(item.amount)}</strong>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {voidedItems.length > 0 && (
-                  <div className="tab-items tab-items--voided">
-                    {voidedItems.map((item) => (
-                      <div key={item.id} className="tab-item">
-                        <span className="tab-item__qty">{item.quantity}×</span>
-                        <div className="tab-item__body">
-                          <strong>{item.productName}</strong>
-                          <span>Anulado{item.voidReason ? `: ${item.voidReason}` : ''}</span>
-                        </div>
-                        <strong>{money(item.amount)}</strong>
+            <SectionHeader title="Consumos" subtitle={isOpen && activeItems.length ? 'Deslizá un consumo hacia la izquierda para anularlo.' : undefined} />
+            {activeItems.length === 0 ? (
+              <div className="empty-state">
+                <strong>Sin consumos todavía</strong>
+                <p>{isOpen ? 'Agregá lo que pidió la mesa con el botón de abajo.' : 'La cuenta se cerró sin consumos.'}</p>
+              </div>
+            ) : (
+              <div className="tab-items">
+                {activeItems.map((item) => {
+                  const row = (
+                    <IonItem lines="none" className="tab-item" detail={false}>
+                      <span className="tab-item__qty" slot="start">{item.quantity}×</span>
+                      <div className="tab-item__body">
+                        <strong>{item.productName}</strong>
+                        <span>{item.createdBy || '—'} · {formatTime(item.createdAt)}</span>
                       </div>
-                    ))}
-                  </div>
-                )}
+                      <strong slot="end" className="tab-item__amount">{money(item.amount)}</strong>
+                    </IonItem>
+                  )
+                  if (!isOpen) return <div key={item.id} className="tab-item-wrap">{row}</div>
+                  return (
+                    <IonItemSliding key={item.id} className="tab-item-wrap">
+                      {row}
+                      <IonItemOptions side="end" onIonSwipe={(e) => askVoid(item, e.target.closest('ion-item-sliding'))}>
+                        <IonItemOption color="danger" expandable onClick={(e) => askVoid(item, e.target.closest('ion-item-sliding'))}>
+                          <IonIcon slot="top" icon={trashOutline} />
+                          Anular
+                        </IonItemOption>
+                      </IonItemOptions>
+                    </IonItemSliding>
+                  )
+                })}
+              </div>
+            )}
 
-                {!isOpen && (
-                  <div className="tab-totals">
-                    <div><span>Consumo</span><span>{money(tab.subtotal)}</span></div>
-                    {tab.discount > 0 && <div><span>Descuento</span><span>-{money(tab.discount)}</span></div>}
-                    {tab.tip > 0 && <div><span>Propina</span><span>{money(tab.tip)}</span></div>}
-                    <div className="tab-totals__grand"><span>Total</span><span>{money(tab.total)}</span></div>
-                    <div><span>Forma de pago</span><span>{paymentLabel(tab.paymentMethod)}</span></div>
-                    <div><span>Cerró</span><span>{tab.closedBy || '—'}</span></div>
-                  </div>
-                )}
+            {voidedItems.length > 0 && (
+              <>
+                <SectionHeader title="Anulados" />
+                <div className="tab-items tab-items--voided">
+                  {voidedItems.map((item) => (
+                    <div key={item.id} className="voided-row">
+                      <span className="tab-item__qty">{item.quantity}×</span>
+                      <div className="tab-item__body">
+                        <strong>{item.productName}</strong>
+                        <span>Anulado{item.voidReason ? `: ${item.voidReason}` : ''}</span>
+                      </div>
+                      <strong>{money(item.amount)}</strong>
+                    </div>
+                  ))}
+                </div>
               </>
             )}
+
+            {!isOpen && (
+              <div className="totals">
+                <div><span>Consumo</span><span>{money(tab.subtotal)}</span></div>
+                {tab.discount > 0 && <div><span>Descuento</span><span>−{money(tab.discount)}</span></div>}
+                {tab.tip > 0 && <div><span>Propina</span><span>{money(tab.tip)}</span></div>}
+                <div className="totals__grand"><span>Total</span><span>{money(tab.total)}</span></div>
+                <div><span>Forma de pago</span><span>{paymentLabel(tab.paymentMethod)}</span></div>
+                <div><span>Cerró</span><span>{tab.closedBy || '—'}</span></div>
+              </div>
+            )}
           </div>
+        )}
 
-          {isOpen && (
-            <div className={`tab-actions ${live?.isLive ? '' : 'tab-actions--single'}`}>
-              <button type="button" className={`login-btn ${live?.isLive ? 'login-btn--secondary' : ''}`} onClick={() => setSheet('close')}>
-                Cobrar
+        {isOpen && (
+          <div className={`action-bar ${canAdd ? '' : 'action-bar--single'}`}>
+            <button type="button" className={`btn ${canAdd ? 'btn--secondary' : 'btn--primary'}`} onClick={() => setSheet('close')} disabled={!tab}>
+              Cobrar
+            </button>
+            {canAdd && (
+              <button type="button" className="btn btn--primary" onClick={() => setSheet('add')}>
+                <span className="btn-with-icon"><IonIcon icon={addOutline} aria-hidden="true" />Agregar</span>
               </button>
-              {live?.isLive && (
-                <button type="button" className="login-btn" onClick={() => setSheet('add')}>
-                  + Agregar
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
-        {sheet === 'add' && <AddItemSheet onClose={() => setSheet(null)} onAdd={addItem} />}
-        {sheet === 'close' && tab && <CloseSheet tab={tab} onClose={() => setSheet(null)} onConfirm={closeTab} />}
+        <Sheet isOpen={sheet === 'add'} title="Agregar consumo" onClose={() => setSheet(null)}>
+          {/* IonModal monta el contenido al abrir y lo desmonta al terminar de cerrarse. */}
+          <AddItemContent onDone={() => setSheet(null)} onAdd={addItem} />
+        </Sheet>
+        <Sheet isOpen={sheet === 'close'} title="Cobrar y cerrar" onClose={() => setSheet(null)}>
+          {tab && <CloseContent tab={tab} onDone={() => setSheet(null)} onConfirm={closeTab} />}
+        </Sheet>
       </IonContent>
     </IonPage>
   )

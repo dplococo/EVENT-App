@@ -27,7 +27,7 @@ export default function BlockedPage() {
               {' '}Tus datos están intactos: vuelven apenas el administrador la renueve desde la consola web.
             </p>
           </div>
-          <button type="button" className="login-btn login-btn--secondary" onClick={() => window.location.reload()}>
+          <button type="button" className="btn btn--secondary btn--narrow" onClick={() => window.location.reload()}>
             Volver a intentar
           </button>
           <button type="button" className="login-forgot" onClick={() => { logout(); navigate('/login', { replace: true }) }}>
